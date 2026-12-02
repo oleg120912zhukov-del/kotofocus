@@ -1,0 +1,60 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Распаковать проект из zip
+        run: |
+          set -e
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n 1)
+          if [ -z "$ZIP" ]; then echo "В корне репозитория нет .zip с проектом"; exit 1; fi
+          rm -rf app && mkdir app
+          unzip -q "$ZIP" -d app
+          # Если архив запакован вместе с внешней папкой, поднимаем содержимое наверх
+          if [ ! -f app/package.json ]; then
+            SUB=""
+            for d in app/*/; do
+              if [ -f "${d}package.json" ]; then SUB="${d%/}"; break; fi
+            done
+            if [ -n "$SUB" ]; then
+              shopt -s dotglob
+              mv "$SUB"/* app/
+              rmdir "$SUB"
+            fi
+          fi
+          test -f app/package.json || { echo "В архиве не найден package.json"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: npm install
+        working-directory: app
+      - run: npx cap add android
+        working-directory: app
+      - run: npm run assets
+        working-directory: app
+      - run: npx cap sync android
+        working-directory: app
+      - name: Подпись одним и тем же ключом
+        run: mkdir -p ~/.android && cp app/debug.keystore ~/.android/debug.keystore
+      - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+        working-directory: app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KotoFokus-apk
+          path: app/android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Выложить APK в Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/android/app/build/outputs/apk/debug/app-debug.apk KotoFokus.apk
+          gh release create "build-${{ github.run_number }}" KotoFokus.apk --title "КотоФокус, сборка ${{ github.run_number }}" --notes "Скачайте KotoFokus.apk и установите."
